@@ -3,7 +3,7 @@ FROM node:26.13.1-trixie-slim AS node
 FROM composer:2.11.2 AS composer
 FROM mlocati/php-extension-installer:2.13.4 AS extensions
 
-FROM php:8.3.36-cli-trixie AS runtime
+FROM php:8.3.37-cli-trixie AS runtime
 
 ARG INSTALL_CHROMIUM=false
 
