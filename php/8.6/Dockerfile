@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 FROM node:26.13.1-trixie-slim AS node
 FROM composer:2.11.3 AS composer
-FROM mlocati/php-extension-installer:2.13.3 AS extensions
+FROM mlocati/php-extension-installer:2.13.4 AS extensions
 
 FROM php:8.6.0-cli-trixie AS runtime
 
