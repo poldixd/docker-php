@@ -10,7 +10,7 @@ esac
 apt-get update
 apt-get install -y --no-install-recommends \
     bash ca-certificates curl ghostscript imagemagick git \
-    libatomic1 libstdc++6 mariadb-client openssh-client rsync
+    libatomic1 libstdc++6 mariadb-client openssh-client rsync unzip
 
 # The installer manages and removes its own temporary build dependencies.
 install-php-extensions \
