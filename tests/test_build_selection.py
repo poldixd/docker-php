@@ -42,10 +42,27 @@ class BuildSelectionTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(selection.select_versions([path], VERSIONS), VERSIONS)
 
-    def test_non_pr_events_build_every_version(self):
-        for event in ['push', 'schedule', 'workflow_dispatch']:
+    def test_manual_and_scheduled_runs_build_every_version(self):
+        for event in ['schedule', 'workflow_dispatch']:
             with self.subTest(event=event):
                 self.assertIsNone(selection.changed_files(event, {}))
+
+    def test_push_without_a_verified_previous_tip_builds_every_version(self):
+        event = {'before': 'previous', 'after': 'current'}
+        for last_push in [None, '', 'older']:
+            with self.subTest(last_push=last_push):
+                self.assertIsNone(selection.changed_files('push', event, last_push))
+        self.assertIsNone(selection.changed_files('push', dict(event, forced=True), 'previous'))
+
+    def test_verified_push_compares_the_entire_push(self):
+        event = {'before': 'previous', 'after': 'current'}
+        with patch.object(selection.subprocess, 'check_output',
+                          return_value=b'php/8.4/Dockerfile\0README.md\0') as diff:
+            paths = selection.changed_files('push', event, 'previous')
+        diff.assert_called_once_with([
+            'git', 'diff', '--name-only', '--no-renames', '-z', 'previous..current', '--',
+        ])
+        self.assertEqual(selection.select_versions(paths, VERSIONS), ['8.4'])
 
     def test_pr_diff_handles_renames_and_an_advanced_base(self):
         # Renames must include both paths; unrelated base changes must be excluded.
@@ -100,9 +117,7 @@ class BuildSelectionTest(unittest.TestCase):
                      patch('builtins.print'):
                     selection.main()
                 outputs = dict(line.split('=', 1) for line in output_file.read_text().splitlines())
-                self.assertEqual(json.loads(outputs['matrix']), {
-                    'version': expected_versions, 'variant': ['base', 'chromium'],
-                })
+                self.assertEqual(json.loads(outputs['matrix']), {'version': expected_versions})
                 self.assertEqual(outputs['has_changes'], 'true' if expected_versions else 'false')
 
 

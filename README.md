@@ -8,7 +8,7 @@ All are built for `linux/amd64` and `linux/arm64` on Debian Trixie.
 
 ## Included tools
 
-- Composer, Node.js 24 (including its bundled npm), Corepack and Yarn.
+- Composer, Node.js 26 (including its bundled npm), Corepack and Yarn.
 - MySQL/MariaDB client, Git, SSH client and rsync.
 - PHP extensions for MySQL, PostgreSQL, SQLite, Redis, MongoDB, image processing,
   and Xdebug coverage. See `php/common/install.sh` for the shared installation.
@@ -63,37 +63,40 @@ locked Playwright package. System dependencies here are pinned to Playwright
 
 ## Builds and maintenance
 
-Pull requests build and test without registry credentials or publishing. They
-build only the PHP versions whose directories changed, with both variants on
-native AMD64. Main-branch, manual and scheduled builds run AMD64 and ARM64 on
-separate native runners, without QEMU. Each PR build job has a 30-minute timeout;
-a failed job cancels remaining matrix jobs. PRs changing only `README.md`,
-`LICENSE` or `.github/dependabot.yml`
-skip image builds. Shared installation, test, workflow or other input changes
-rebuild all versions. New commits cancel older runs of the same PR.
-The stable `Image checks` job reports success for documentation-only changes too
-and can be used as the required branch-protection check.
+Pull requests build and test both variants on native AMD64 without registry
+credentials. New commits cancel older runs of the same PR. Each build job has
+a 30-minute timeout and a failure cancels the remaining PR builds.
 
-Main-branch pushes, manual runs and weekly scheduled runs build all versions.
-This ensures changes are included even if GitHub replaces a pending main-branch
-run. Publishing is restricted to main. All native build jobs must pass before
-the publish stage combines their digests into multi-platform image tags.
-Tests check required PHP extensions, SQLite,
-actual Xdebug coverage collection, PDF-to-PNG
-conversion, command-line tools, and Chromium execution where applicable.
+PRs and main pushes select the PHP versions whose directories changed. Edits
+to `README.md`, `LICENSE` or `.github/dependabot.yml` alone skip image builds.
+Shared files and unknown paths select every version. A main push uses this
+selection only when the previous tip matches the last successful main push.
+After a skipped or failed push, a force push, or an unavailable run history,
+all versions are built. Manual and weekly runs also build all versions.
+Use `Image checks` as the required branch-protection check. It covers skipped
+builds as well as build and publication failures.
 
-BuildKit caches are scoped per PHP version, variant and architecture. Tests run
-on every build; PRs export only final-image layers to keep cache uploads small. Main-branch,
-manual and scheduled builds also cache intermediate stages. Weekly builds
-bypass runtime cache to refresh Debian packages. A failed build prevents tag
-publication. Each PHP version/variant has a separate publishing job; publication
-failures fail the workflow and can leave some tags updated and others unchanged.
+Main pushes, manual runs and weekly runs use separate native AMD64 and ARM64
+runners. Each runner builds the base image first, then reuses the PHP and Node
+layers for Chromium. PHP extensions are compiled before Node and Composer are
+added, so tool updates can reuse them. Both variants run their own smoke tests
+on every build, including SQLite, Xdebug coverage, PDF conversion, command-line
+tools and a Chromium launch on the browser variant.
 
-PHP, Composer, Node and the extension-installer image use explicit release tags;
-Dependabot checks the Dockerfiles every weekday at 08:00 Europe/Berlin and
-GitHub Actions every Monday at the same time. Shared PECL, Corepack, Yarn and
-Playwright versions are pinned in `php/common/install.sh` and require deliberate
-updates there. PHP 8.6's Redis and Xdebug overrides are pinned in its Dockerfile.
+Only main publishes images and writes the BuildKit cache. Each PHP version
+and architecture shares one cache across variants, exported from the Chromium
+build. Weekly builds refresh Debian packages before reusing the new base.
+After all selected builds pass, one job checks the digests for both architectures
+and publishes the multi-platform tags in sequence. A Docker Hub failure can
+leave some tags updated and others unchanged.
+
+PHP, Composer, Node and the extension installer use explicit release tags.
+Dependabot checks Dockerfiles every weekday at 08:00 Europe/Berlin and GitHub
+Actions every Monday at the same time. It groups updates for each shared tool
+across the PHP directories. Shared PECL versions are pinned in
+`php/common/install.sh`, Corepack and Yarn in `php/common/install-node.sh`,
+and Playwright in `php/common/install-chromium.sh`.
+PHP 8.6's Redis and Xdebug overrides are pinned in its Dockerfile.
 Its build also aliases the removed `XtOffsetOf` macro to `offsetof` for the
 pinned PECL releases. Keep all Dockerfiles' tool image versions in sync.
 Debian packages and upstream image tags remain mutable;

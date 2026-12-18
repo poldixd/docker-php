@@ -21,6 +21,9 @@ jobs:
     name: Select image builds
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
       has_changes: ${{ steps.select.outputs.has_changes }}
@@ -30,12 +33,26 @@ jobs:
           fetch-depth: 0
       - name: Test build selection
         run: python3 -B -m unittest discover -s tests -p 'test_*.py'
+      - name: Find the last successful main push
+        if: github.event_name == 'push'
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main.yml/runs?branch=main&event=push&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty'); then
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Could not verify the previous push. Building all versions."
+          fi
       - name: Select affected PHP versions
         id: select
+        env:
+          LAST_SUCCESSFUL_PUSH: ${{ steps.previous.outputs.sha }}
         run: python3 -B .github/scripts/select_builds.py
 
   docker:
-    name: PHP ${{ matrix.version }} (${{ matrix.variant }}, ${{ matrix.architecture }})
+    name: PHP ${{ matrix.version }} (${{ matrix.architecture }})
     needs: changes
     if: needs.changes.outputs.has_changes == 'true'
     runs-on: ${{ matrix.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
@@ -44,8 +61,10 @@ jobs:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         version: ${{ fromJSON(needs.changes.outputs.matrix).version }}
-        variant: ${{ fromJSON(needs.changes.outputs.matrix).variant }}
         architecture: ${{ fromJSON(github.event_name == 'pull_request' && '["amd64"]' || '["amd64","arm64"]') }}
+    env:
+      PUBLISH_IMAGES: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      CACHE_SCOPE: php-${{ matrix.version }}-${{ matrix.architecture }}
 
     steps:
       - uses: actions/checkout@v7
@@ -54,98 +73,77 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: Login to DockerHub
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: env.PUBLISH_IMAGES == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Compute image tag
-        id: vars
-        env:
-          PHP_VERSION: ${{ matrix.version }}
-          VARIANT: ${{ matrix.variant }}
-          PUBLISH_IMAGES: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-        run: |
-          if [ "$VARIANT" = "chromium" ]; then
-            echo "TAG=$PHP_VERSION-chromium" >> "$GITHUB_OUTPUT"
-            echo "INSTALL_CHROMIUM=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "TAG=$PHP_VERSION" >> "$GITHUB_OUTPUT"
-            echo "INSTALL_CHROMIUM=false" >> "$GITHUB_OUTPUT"
-          fi
-          if [ "$PUBLISH_IMAGES" = true ]; then
-            echo 'OUTPUTS=type=image,name=poldixd/php,push-by-digest=true,name-canonical=true,push=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'OUTPUTS=type=cacheonly' >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build, test, and optionally push
-        id: build
+      - name: Build and test the base image
+        id: base
         uses: docker/build-push-action@v7
         with:
           context: .
           file: php/${{ matrix.version }}/Dockerfile
           target: test
-          # Chromium smoke tests must run natively, not through QEMU.
           platforms: linux/${{ matrix.architecture }}
           pull: true
-          outputs: ${{ steps.vars.outputs.OUTPUTS }}
-          # Re-run tests even when the runtime layers are cached.
-          no-cache-filters: ${{ github.event_name == 'schedule' && 'runtime,test' || 'test' }}
-          build-args: |
-            INSTALL_CHROMIUM=${{ steps.vars.outputs.INSTALL_CHROMIUM }}
-          cache-from: type=gha,scope=php-${{ matrix.version }}-${{ matrix.variant }}-${{ matrix.architecture }}
-          # Keep PR exports small; release builds also cache intermediate stages.
-          cache-to: type=gha,mode=${{ github.event_name == 'pull_request' && 'min' || 'max' }},scope=php-${{ matrix.version }}-${{ matrix.variant }}-${{ matrix.architecture }}
+          outputs: &outputs ${{ env.PUBLISH_IMAGES == 'true' && 'type=image,name=poldixd/php,push-by-digest=true,name-canonical=true,push=true' || 'type=cacheonly' }}
+          no-cache-filters: ${{ github.event_name == 'schedule' && 'base,runtime,test' || 'test' }}
+          cache-from: &cache-from ${{ github.event_name != 'schedule' && format('type=gha,scope={0}', env.CACHE_SCOPE) || '' }}
 
-      - name: Save tested image digest
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      # Use the same native builder, including the freshly built base on weekly runs.
+      - name: Build and test the Chromium image
+        id: chromium
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: php/${{ matrix.version }}/Dockerfile
+          target: test
+          platforms: linux/${{ matrix.architecture }}
+          build-args: INSTALL_CHROMIUM=true
+          outputs: *outputs
+          no-cache-filters: ${{ github.event_name == 'schedule' && 'runtime,test' || 'test' }}
+          cache-from: *cache-from
+          # The Chromium image includes all shared layers. Export them once.
+          cache-to: ${{ env.PUBLISH_IMAGES == 'true' && format('type=gha,mode=min,scope={0}', env.CACHE_SCOPE) || '' }}
+
+      - name: Save tested image digests
+        if: env.PUBLISH_IMAGES == 'true'
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          BASE_DIGEST: ${{ steps.base.outputs.digest }}
+          CHROMIUM_DIGEST: ${{ steps.chromium.outputs.digest }}
+          VERSION: ${{ matrix.version }}
           ARCHITECTURE: ${{ matrix.architecture }}
         run: |
-          test -n "$DIGEST"
+          test -n "$BASE_DIGEST"
+          test -n "$CHROMIUM_DIGEST"
           mkdir -p "$RUNNER_TEMP/digests"
-          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/digests/$ARCHITECTURE.txt"
+          printf '%s\n' "$BASE_DIGEST" > "$RUNNER_TEMP/digests/$VERSION-$ARCHITECTURE.txt"
+          printf '%s\n' "$CHROMIUM_DIGEST" > "$RUNNER_TEMP/digests/$VERSION-chromium-$ARCHITECTURE.txt"
 
-      - name: Upload tested image digest
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      - name: Upload tested image digests
+        if: env.PUBLISH_IMAGES == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: digests-${{ steps.vars.outputs.TAG }}-${{ matrix.architecture }}
+          name: digests-${{ matrix.version }}-${{ matrix.architecture }}
           path: ${{ runner.temp }}/digests/*.txt
           if-no-files-found: error
           retention-days: 1
 
   publish:
-    name: Publish PHP ${{ matrix.version }} (${{ matrix.variant }})
+    name: Publish tested images
     needs: [changes, docker]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: needs.changes.outputs.has_changes == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      # Avoid a burst of registry requests when all image builds finish.
-      max-parallel: 1
-      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    timeout-minutes: 30
     steps:
-      - name: Compute image tag
-        id: vars
-        env:
-          PHP_VERSION: ${{ matrix.version }}
-          VARIANT: ${{ matrix.variant }}
-        run: |
-          tag="$PHP_VERSION"
-          if [ "$VARIANT" = chromium ]; then
-            tag="$tag-chromium"
-          fi
-          echo "TAG=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
 
       - name: Download tested image digests
         uses: actions/download-artifact@v8
         with:
-          pattern: digests-${{ steps.vars.outputs.TAG }}-*
+          pattern: digests-*
           path: ${{ runner.temp }}/digests
           merge-multiple: true
 
@@ -158,35 +156,10 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Publish both tested architectures under the image tag
+      - name: Publish both architectures for each tested tag
         env:
-          TAG: ${{ steps.vars.outputs.TAG }}
-        run: |
-          amd64=$(cat "$RUNNER_TEMP/digests/amd64.txt")
-          arm64=$(cat "$RUNNER_TEMP/digests/arm64.txt")
-          test -n "$amd64"
-          test -n "$arm64"
-          attempt=1
-          delay=30
-          while true; do
-            if output=$(docker buildx imagetools create --tag "poldixd/php:$TAG" \
-              "poldixd/php@$amd64" "poldixd/php@$arm64" 2>&1); then
-              printf '%s\n' "$output"
-              break
-            else
-              status=$?
-              printf '%s\n' "$output" >&2
-            fi
-            # Retry rate limits; surface authentication or manifest errors immediately.
-            if ! printf '%s\n' "$output" | grep -Eiq 'too many requests|toomanyrequests' ||
-              [ "$attempt" -ge 5 ]; then
-              exit "$status"
-            fi
-            echo "::warning::Docker Hub rate limited publishing $TAG (attempt $attempt/5); retrying in ${delay}s."
-            sleep "$delay"
-            attempt=$((attempt + 1))
-            delay=$((delay * 2))
-          done
+          PHP_VERSIONS: ${{ join(fromJSON(needs.changes.outputs.matrix).version, ' ') }}
+        run: bash .github/scripts/publish.sh
 
   checks:
     name: Image checks
@@ -209,7 +182,7 @@ jobs:
           else
             test "$BUILD_RESULT" = skipped
           fi
-          if [ "$PUBLISH_IMAGES" = true ]; then
+          if [ "$HAS_CHANGES" = true ] && [ "$PUBLISH_IMAGES" = true ]; then
             test "$PUBLISH_RESULT" = success
           else
             test "$PUBLISH_RESULT" = skipped

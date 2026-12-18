@@ -12,6 +12,13 @@ updates:
       interval: "daily"
       time: "08:00"
       timezone: "Europe/Berlin"
+    groups:
+      shared-tools:
+        group-by: dependency-name
+        patterns:
+          - "node"
+          - "composer/composer"
+          - "mlocati/php-extension-installer"
     ignore:
       - dependency-name: "php"
         update-types:

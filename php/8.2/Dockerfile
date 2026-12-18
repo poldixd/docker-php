@@ -1,19 +1,26 @@
 # syntax=docker/dockerfile:1
 FROM node:26.15.0-trixie-slim AS node
-FROM composer:2.11.3 AS composer
+FROM composer/composer:2.11.3-bin AS composer
 FROM mlocati/php-extension-installer:2.13.4 AS extensions
 
-FROM php:8.2.36-cli-trixie AS runtime
+FROM php:8.2.36-cli-trixie AS base
 
-ARG INSTALL_CHROMIUM=false
+COPY --from=extensions /usr/bin/install-php-extensions /usr/local/bin/install-php-extensions
+
+RUN --mount=type=bind,source=php/common/install.sh,target=/tmp/install.sh \
+    sh /tmp/install.sh
+COPY php/common/imagemagick-policy.xml /etc/ImageMagick-7/policy.xml
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
-COPY --from=composer /usr/bin/composer /usr/local/bin/composer
-COPY --from=extensions /usr/bin/install-php-extensions /usr/local/bin/install-php-extensions
+RUN --mount=type=bind,source=php/common/install-node.sh,target=/tmp/install-node.sh \
+    sh /tmp/install-node.sh
+COPY --from=composer /composer /usr/local/bin/composer
 
-RUN --mount=type=bind,source=php/common,target=/tmp/php-image \
-    sh /tmp/php-image/install.sh
+FROM base AS runtime
+ARG INSTALL_CHROMIUM=false
+RUN --mount=type=bind,source=php/common/install-chromium.sh,target=/tmp/install-chromium.sh \
+    sh /tmp/install-chromium.sh
 
 ENV PATH="./vendor/bin:/usr/local/bin:$PATH"
 

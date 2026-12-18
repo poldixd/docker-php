@@ -1,4 +1,4 @@
-"""Build changed PHP versions in PRs, and all versions when publishing."""
+"""Select PHP versions affected by a pull request or a verified main push."""
 
 import json
 import os
@@ -21,17 +21,21 @@ def select_versions(paths, versions):
     return [version for version in versions if version in selected]
 
 
-def changed_files(event_name, event):
-    """Return PR changes, or None to request a complete build."""
-    if event_name != 'pull_request':
-        # GitHub may replace pending main-branch runs. A complete build also
-        # covers changes from any skipped run, rather than only the last push.
+def changed_files(event_name, event, last_successful_push=None):
+    """Return changed paths, or None to request a complete build."""
+    if event_name == 'pull_request':
+        pr = event['pull_request']
+        revisions = f"{pr['base']['sha']}...{pr['head']['sha']}"
+    elif event_name == 'push':
+        # A pending publish can be replaced. Trust the diff only when the
+        # previous tip completed successfully and is still in our history.
+        if not last_successful_push or last_successful_push != event['before'] or event.get('forced'):
+            return None
+        revisions = f"{event['before']}..{event['after']}"
+    else:
         return None
-    pull_request = event['pull_request']
-    base = pull_request['base']['sha']
-    head = pull_request['head']['sha']
     result = subprocess.check_output(
-        ['git', 'diff', '--name-only', '--no-renames', '-z', f'{base}...{head}', '--']
+        ['git', 'diff', '--name-only', '--no-renames', '-z', revisions, '--']
     )
     return [os.fsdecode(path) for path in result.split(b'\0') if path]
 
@@ -41,9 +45,9 @@ def main():
     if not versions:
         raise RuntimeError('No supported PHP Dockerfiles found')
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
-    paths = changed_files(os.environ['GITHUB_EVENT_NAME'], event)
+    paths = changed_files(os.environ['GITHUB_EVENT_NAME'], event, os.getenv('LAST_SUCCESSFUL_PUSH'))
     selected = versions if paths is None else select_versions(paths, versions)
-    matrix = {'version': selected, 'variant': ['base', 'chromium']}
+    matrix = {'version': selected}
     matrix_json = json.dumps(matrix, separators=(',', ':'))
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         output.write(f'matrix={matrix_json}\n')
