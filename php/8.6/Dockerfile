@@ -3,7 +3,7 @@ FROM node:26.15.0-trixie-slim AS node
 FROM composer/composer:2.11.3-bin AS composer
 FROM mlocati/php-extension-installer:2.13.4 AS extensions
 
-FROM php:8.6.0-cli-trixie AS base
+FROM php:8.6.1-cli-trixie AS base
 # PHP 8.6 support currently requires these extension prereleases.
 ARG REDIS_VERSION=6.4.0RC1
 # Install the upstream release tag; this prerelease is not on PECL.
