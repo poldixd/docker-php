@@ -3,7 +3,7 @@ FROM node:26.15.1-trixie-slim AS node
 FROM composer/composer:2.11.3-bin AS composer
 FROM mlocati/php-extension-installer:2.13.4 AS extensions
 
-FROM php:8.4.28-cli-trixie AS base
+FROM php:8.4.29-cli-trixie AS base
 
 COPY --from=extensions /usr/bin/install-php-extensions /usr/local/bin/install-php-extensions
 
